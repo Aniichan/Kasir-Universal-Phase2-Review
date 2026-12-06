@@ -1,0 +1,492 @@
+--- pre-phase2/app/src/main/java/com/alfian/kasir/MainActivity.kt
++++ current/app/src/main/java/com/alfian/kasir/MainActivity.kt
+@@ -412,6 +412,66 @@
+     private fun sha256File(file: File): String =
+         file.inputStream().use { sha256Stream(it) }
+ 
++    private fun tampilkanDialogProses(pesan: String): Pair<AlertDialog, TextView> {
++        val teks = TextView(this).apply {
++            text = pesan
++            textSize = 15f
++            setPadding(dp(8), dp(12), dp(8), dp(4))
++        }
++        val layout = LinearLayout(this).apply {
++            orientation = LinearLayout.VERTICAL
++            setPadding(dp(16), dp(8), dp(16), dp(8))
++            addView(ProgressBar(this@MainActivity))
++            addView(teks)
++        }
++        val dialog = AlertDialog.Builder(this)
++            .setView(layout)
++            .setCancelable(false)
++            .create()
++        dialog.show()
++        return dialog to teks
++    }
++
++    private fun perbaruiDialogProses(proses: Pair<AlertDialog, TextView>, pesan: String) {
++        jalankanDiUiJikaAktif {
++            proses.second.text = pesan
++        }
++    }
++
++    private fun tutupDialogProses(proses: Pair<AlertDialog, TextView>) {
++        jalankanDiUiJikaAktif {
++            if (proses.first.isShowing) proses.first.dismiss()
++        }
++    }
++
++    private fun buatInputPasswordBackup(hint: String): EditText {
++        return EditText(this).apply {
++            this.hint = hint
++            inputType = android.text.InputType.TYPE_CLASS_TEXT or
++                android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
++            setSingleLine(true)
++        }
++    }
++
++    private fun salinStreamKeFile(input: InputStream, tujuan: File, batasBytes: Long) {
++        var total = 0L
++        val buffer = ByteArray(8192)
++        tujuan.outputStream().use { output ->
++            while (true) {
++                val terbaca = input.read(buffer)
++                if (terbaca < 0) break
++                if (terbaca == 0) continue
++                total += terbaca.toLong()
++                if (total > batasBytes) {
++                    throw BackupCryptoException("File backup melebihi batas 1 GiB.")
++                }
++                output.write(buffer, 0, terbaca)
++            }
++            output.flush()
++        }
++        if (total == 0L) throw BackupCryptoException("File backup kosong.")
++    }
++
+     private fun buatFolderPenyimpananAplikasi(): Boolean {
+         pesanErrorFolder = ""
+ 
+@@ -2612,21 +2672,62 @@
+     }
+ 
+     private fun buatBackupDatabase() {
+-        Toast.makeText(
+-            this,
+-            "Menyiapkan backup database...",
+-            Toast.LENGTH_SHORT
+-        ).show()
++        val inputPassword = buatInputPasswordBackup("Password backup")
++        val inputKonfirmasi = buatInputPasswordBackup("Ulangi password backup")
++        val layout = LinearLayout(this).apply {
++            orientation = LinearLayout.VERTICAL
++            setPadding(dp(16), dp(8), dp(16), dp(8))
++            addView(TextView(this@MainActivity).apply {
++                text = "Backup akan dienkripsi. Password ini terpisah dari password login. " +
++                    "Jika password backup lupa, backup tidak bisa dipulihkan."
++                setPadding(0, 0, 0, dp(8))
++            })
++            addView(inputPassword)
++            addView(inputKonfirmasi)
++        }
++        val dialog = AlertDialog.Builder(this)
++            .setTitle(terjemahUi("Backup Terenkripsi"))
++            .setView(layout)
++            .setPositiveButton("BUAT BACKUP", null)
++            .setNegativeButton("BATAL", null)
++            .create()
++        dialog.setOnShowListener {
++            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
++                try {
++                    val passwordBytes = BackupCrypto.passwordBytesForBackup(
++                        inputPassword.text,
++                        inputKonfirmasi.text
++                    )
++                    dialog.dismiss()
++                    buatBackupTerenkripsi(passwordBytes)
++                } catch (e: Exception) {
++                    Toast.makeText(
++                        this,
++                        e.message ?: "Password backup tidak valid.",
++                        Toast.LENGTH_LONG
++                    ).show()
++                }
++            }
++        }
++        dialog.show()
++    }
++
++    private fun buatBackupTerenkripsi(passwordBytes: ByteArray) {
++        val proses = tampilkanDialogProses("Menyiapkan backup terenkripsi...")
+ 
+         Thread {
+             val sumber = getDatabasePath("kasir.db")
+-            val snapshot = File(cacheDir, "backup-snapshot-${System.currentTimeMillis()}.db")
++            val waktu = System.currentTimeMillis()
++            val snapshot = File(cacheDir, "backup-snapshot-$waktu.db")
++            val terenkripsi = File(cacheDir, "backup-terenkripsi-$waktu.kasirbak")
++            val verifikasi = File(cacheDir, "backup-verifikasi-$waktu.db")
+ 
+             try {
+                 if (!sumber.exists() || sumber.length() == 0L) {
+                     throw Exception("Database aktif tidak ditemukan atau kosong.")
+                 }
+ 
++                perbaruiDialogProses(proses, "Membuat snapshot database...")
+                 val pathAman = snapshot.absolutePath.replace("'", "''")
+                 database.writableDatabase.execSQL("VACUUM INTO '$pathAman'")
+ 
+@@ -2634,18 +2735,41 @@
+                     throw Exception("Snapshot database gagal dibuat.")
+                 }
+ 
++                perbaruiDialogProses(proses, "Memvalidasi snapshot database...")
+                 validasiDatabasePulihan(snapshot, harusVersiTerbaru = true)
+-                val hash = sha256File(snapshot)
+ 
+-                val waktu = java.text.SimpleDateFormat(
++                perbaruiDialogProses(proses, "Mengenkripsi backup...")
++                snapshot.inputStream().use { input ->
++                    terenkripsi.outputStream().use { output ->
++                        BackupCrypto.encrypt(input, snapshot.length(), output, passwordBytes)
++                    }
++                }
++
++                perbaruiDialogProses(proses, "Memverifikasi backup terenkripsi...")
++                terenkripsi.inputStream().use { input ->
++                    verifikasi.outputStream().use { output ->
++                        BackupCrypto.decrypt(input, output, passwordBytes, terenkripsi.length())
++                    }
++                }
++                validasiDatabasePulihan(verifikasi, harusVersiTerbaru = true)
++                if (sha256File(snapshot) != sha256File(verifikasi)) {
++                    throw Exception("Verifikasi backup terenkripsi tidak cocok.")
++                }
++
++                val hash = sha256File(terenkripsi)
++                val waktuFile = java.text.SimpleDateFormat(
+                     "yyyyMMdd-HHmmss-SSS",
+                     Locale.US
+                 ).format(java.util.Date())
+-                val namaFile = "kasir-$waktu.db"
++                val namaFile = "kasir-$waktuFile.kasirbak"
++
++                snapshot.delete()
++                verifikasi.delete()
+ 
+                 jalankanDiUiJikaAktif {
++                    tutupDialogProses(proses)
+                     try {
+-                        fileBackupTertunda = snapshot
++                        fileBackupTertunda = terenkripsi
+                         hashBackupTertunda = hash
+                         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                             addCategory(Intent.CATEGORY_OPENABLE)
+@@ -2656,7 +2780,7 @@
+                     } catch (e: Exception) {
+                         fileBackupTertunda = null
+                         hashBackupTertunda = null
+-                        snapshot.delete()
++                        terenkripsi.delete()
+                         Toast.makeText(
+                             this,
+                             "Gagal membuka penyimpanan backup: ${e.message}",
+@@ -2666,13 +2790,18 @@
+                 }
+             } catch (e: Exception) {
+                 snapshot.delete()
++                terenkripsi.delete()
++                verifikasi.delete()
+                 jalankanDiUiJikaAktif {
++                    tutupDialogProses(proses)
+                     Toast.makeText(
+                         this,
+                         "Backup gagal: ${e.javaClass.simpleName}: ${e.message ?: "Tidak ada detail error"}",
+                         Toast.LENGTH_LONG
+                     ).show()
+                 }
++            } finally {
++                passwordBytes.fill(0)
+             }
+         }.start()
+     }
+@@ -2694,6 +2823,122 @@
+         }
+     }
+ 
++    private fun siapkanPemulihanDariUri(uri: Uri) {
++        val proses = tampilkanDialogProses("Membaca file backup...")
++        Thread {
++            val fileInput = File(cacheDir, "restore-input-${System.currentTimeMillis()}.bin")
++            try {
++                contentResolver.openInputStream(uri)?.use { input ->
++                    salinStreamKeFile(input, fileInput, BackupCrypto.MAX_ENCRYPTED_BYTES)
++                } ?: throw Exception("File tidak dapat dibaca.")
++
++                val prefix = ByteArray(16)
++                var terbaca = 0
++                fileInput.inputStream().use { input ->
++                    while (terbaca < prefix.size) {
++                        val hasil = input.read(prefix, terbaca, prefix.size - terbaca)
++                        if (hasil < 0) break
++                        terbaca += hasil
++                    }
++                }
++
++                when (BackupCrypto.detectType(prefix.copyOf(terbaca))) {
++                    BackupCrypto.BackupType.ENCRYPTED -> {
++                        fileInput.inputStream().use { input ->
++                            BackupCrypto.readAndValidateHeader(input, fileInput.length())
++                        }
++                        jalankanDiUiJikaAktif {
++                            tutupDialogProses(proses)
++                            tampilkanDialogPasswordRestore(fileInput)
++                        }
++                    }
++                    BackupCrypto.BackupType.LEGACY_SQLITE -> {
++                        jalankanDiUiJikaAktif {
++                            tutupDialogProses(proses)
++                            tampilkanPeringatanBackupLegacy(fileInput)
++                        }
++                    }
++                }
++            } catch (e: Exception) {
++                fileInput.delete()
++                jalankanDiUiJikaAktif {
++                    tutupDialogProses(proses)
++                    Toast.makeText(
++                        this,
++                        "Pemulihan gagal: ${e.message ?: e.javaClass.simpleName}",
++                        Toast.LENGTH_LONG
++                    ).show()
++                }
++            }
++        }.start()
++    }
++
++    private fun tampilkanDialogPasswordRestore(fileInput: File) {
++        val inputPassword = buatInputPasswordBackup("Password backup")
++        val layout = LinearLayout(this).apply {
++            orientation = LinearLayout.VERTICAL
++            setPadding(dp(16), dp(8), dp(16), dp(8))
++            addView(TextView(this@MainActivity).apply {
++                text = "Masukkan password backup terenkripsi. Password login tidak dipakai otomatis."
++                setPadding(0, 0, 0, dp(8))
++            })
++            addView(inputPassword)
++        }
++        val dialog = AlertDialog.Builder(this)
++            .setTitle(terjemahUi("Pulihkan Backup Terenkripsi"))
++            .setView(layout)
++            .setPositiveButton("PULIHKAN", null)
++            .setNegativeButton("BATAL") { _, _ -> fileInput.delete() }
++            .setOnCancelListener { fileInput.delete() }
++            .create()
++        dialog.setOnShowListener {
++            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
++                try {
++                    val passwordBytes = BackupCrypto.passwordBytesForRestore(inputPassword.text)
++                    dialog.dismiss()
++                    val proses = tampilkanDialogProses("Memulihkan database...")
++                    Thread {
++                        try {
++                            pulihkanDatabaseDariFile(fileInput, true, passwordBytes, proses)
++                        } finally {
++                            tutupDialogProses(proses)
++                        }
++                    }.start()
++                } catch (e: Exception) {
++                    Toast.makeText(
++                        this,
++                        e.message ?: "Password backup tidak valid.",
++                        Toast.LENGTH_LONG
++                    ).show()
++                }
++            }
++        }
++        dialog.show()
++    }
++
++    private fun tampilkanPeringatanBackupLegacy(fileInput: File) {
++        AlertDialog.Builder(this)
++            .setTitle(terjemahUi("Backup Lama Tidak Terenkripsi"))
++            .setMessage(
++                "File ini adalah backup SQLite lama yang tidak terenkripsi. " +
++                    "Siapa pun yang memiliki file ini dapat membaca data kasir. " +
++                    "Lanjutkan pemulihan?"
++            )
++            .setPositiveButton("LANJUTKAN") { _, _ ->
++                val proses = tampilkanDialogProses("Memulihkan database...")
++                Thread {
++                    try {
++                        pulihkanDatabaseDariFile(fileInput, false, null, proses)
++                    } finally {
++                        tutupDialogProses(proses)
++                    }
++                }.start()
++            }
++            .setNegativeButton("BATAL") { _, _ -> fileInput.delete() }
++            .setOnCancelListener { fileInput.delete() }
++            .show()
++    }
++
+     private fun validasiDatabasePulihan(
+         file: File,
+         harusVersiTerbaru: Boolean = false
+@@ -3021,7 +3266,12 @@
+         fileBaru.delete()
+     }
+ 
+-    private fun pulihkanDatabaseDariUri(uri: Uri) {
++    private fun pulihkanDatabaseDariFile(
++        fileSumber: File,
++        terenkripsi: Boolean,
++        passwordBytes: ByteArray?,
++        proses: Pair<AlertDialog, TextView>
++    ) {
+         val waktu = java.text.SimpleDateFormat(
+             "yyyyMMdd-HHmmss-SSS",
+             Locale.US
+@@ -3041,19 +3291,29 @@
+         var databaseBaruTervalidasi = false
+ 
+         try {
+-            contentResolver.openInputStream(uri)?.use { input ->
+-                fileBaru.outputStream().use { output ->
+-                    input.copyTo(output)
+-                    output.flush()
++            if (terenkripsi) {
++                perbaruiDialogProses(proses, "Mendekripsi backup...")
++                val bytes = passwordBytes ?: throw BackupCryptoException("Password backup tidak tersedia.")
++                fileSumber.inputStream().use { input ->
++                    fileBaru.outputStream().use { output ->
++                        BackupCrypto.decrypt(input, output, bytes, fileSumber.length())
++                    }
+                 }
+-            } ?: throw Exception("File tidak dapat dibaca.")
++            } else {
++                perbaruiDialogProses(proses, "Menyiapkan backup lama...")
++                fileSumber.inputStream().use { input ->
++                    salinStreamKeFile(input, fileBaru, BackupCrypto.MAX_PLAINTEXT_BYTES)
++                }
++            }
+ 
+             if (!fileBaru.exists() || fileBaru.length() == 0L) {
+                 throw Exception("File backup kosong.")
+             }
+ 
++            perbaruiDialogProses(proses, "Memvalidasi database pulihan...")
+             validasiDatabasePulihan(fileBaru)
+ 
++            perbaruiDialogProses(proses, "Membuat cadangan pengaman database aktif...")
+             database.close()
+             helperDitutup = true
+ 
+@@ -3082,6 +3342,7 @@
+                 "kasir-sebelum-pulihkan-$waktu.db"
+             )
+ 
++            perbaruiDialogProses(proses, "Mengganti database aktif...")
+             tulisJurnalPemulihan(fileLama, fileBaru)
+ 
+             if (!databaseAktif.renameTo(fileLama)) {
+@@ -3099,6 +3360,7 @@
+             helper.writableDatabase
+             database = helper
+ 
++            perbaruiDialogProses(proses, "Memvalidasi database hasil pulihan...")
+             validasiDatabasePulihan(
+                 databaseAktif,
+                 harusVersiTerbaru = true
+@@ -3174,6 +3436,8 @@
+         } finally {
+             fileBaru.delete()
+             snapshot.delete()
++            fileSumber.delete()
++            passwordBytes?.fill(0)
+         }
+     }
+ 
+@@ -3381,7 +3645,8 @@
+                 AlertDialog.Builder(this@MainActivity)
+                     .setTitle(terjemahUi("Backup Database"))
+                     .setMessage(
+-                        "Buat dua salinan database aktif ke folder Database dan Backup?"
++                        "Buat backup database terenkripsi (.kasirbak). " +
++                            "Password backup terpisah dari password login dan tidak bisa dipulihkan jika lupa."
+                     )
+                     .setPositiveButton("BACKUP SEKARANG") { _, _ ->
+                         buatBackupDatabase()
+@@ -3397,7 +3662,7 @@
+                 AlertDialog.Builder(this@MainActivity)
+                     .setTitle(terjemahUi("Pulihkan Database"))
+                     .setMessage(
+-                        "Pilih file backup database (.db) dari perangkat. " +
++                        "Pilih file backup terenkripsi (.kasirbak) atau backup lama (.db). " +
+                         "Database aktif akan dicadangkan terlebih dahulu."
+                     )
+                     .setPositiveButton("PILIH FILE") { _, _ ->
+@@ -5407,6 +5672,7 @@
+ 
+             if (resultCode == Activity.RESULT_OK && data?.data != null && sumber != null) {
+                 val tujuan = data.data!!
++                val proses = tampilkanDialogProses("Menyimpan backup terenkripsi...")
+                 Thread {
+                     try {
+                         contentResolver.openOutputStream(tujuan)?.use { output ->
+@@ -5414,23 +5680,26 @@
+                             output.flush()
+                         } ?: throw IllegalStateException("Lokasi penyimpanan tidak tersedia")
+ 
++                        perbaruiDialogProses(proses, "Memverifikasi hasil backup...")
+                         val hashHasil = contentResolver.openInputStream(tujuan)?.use {
+                             sha256Stream(it)
+                         } ?: throw IllegalStateException("Backup hasil tidak dapat diverifikasi")
+ 
+-                        if (hashDiharapkan != null && hashHasil != hashDiharapkan) {
++                        if (hashDiharapkan == null || hashHasil != hashDiharapkan) {
+                             throw IllegalStateException("Checksum backup tidak cocok")
+                         }
+ 
+                         jalankanDiUiJikaAktif {
++                            tutupDialogProses(proses)
+                             Toast.makeText(
+                                 this,
+-                                "Backup database berhasil disimpan dan terverifikasi.",
++                                "Backup terenkripsi berhasil disimpan dan terverifikasi.",
+                                 Toast.LENGTH_LONG
+                             ).show()
+                         }
+                     } catch (e: Exception) {
+                         jalankanDiUiJikaAktif {
++                            tutupDialogProses(proses)
+                             Toast.makeText(
+                                 this,
+                                 "Gagal menyimpan backup: ${e.message}",
+@@ -5455,25 +5724,7 @@
+ 
+         if (requestCode == 903) {
+             if (resultCode == Activity.RESULT_OK && data?.data != null) {
+-                val uri = data.data!!
+-                Toast.makeText(
+-                    this,
+-                    "Memulihkan database...",
+-                    Toast.LENGTH_SHORT
+-                ).show()
+-                Thread {
+-                    try {
+-                        pulihkanDatabaseDariUri(uri)
+-                    } catch (e: Exception) {
+-                        jalankanDiUiJikaAktif {
+-                            Toast.makeText(
+-                                this,
+-                                "Pemulihan gagal: ${e.message ?: e.javaClass.simpleName}",
+-                                Toast.LENGTH_LONG
+-                            ).show()
+-                        }
+-                    }
+-                }.start()
++                siapkanPemulihanDariUri(data.data!!)
+             }
+         }
+ 

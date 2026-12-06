@@ -1,0 +1,6 @@
+M	app/build.gradle
+M	app/src/main/AndroidManifest.xml
+M	app/src/main/java/com/alfian/kasir/AkunLokal.kt
+M	app/src/main/java/com/alfian/kasir/DatabaseHelper.kt
+M	app/src/main/java/com/alfian/kasir/MainActivity.kt
+M	gradle.properties

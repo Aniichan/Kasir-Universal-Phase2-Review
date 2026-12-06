@@ -1,0 +1,13 @@
+ M app/build.gradle
+ M app/src/main/AndroidManifest.xml
+ M app/src/main/java/com/alfian/kasir/AkunLokal.kt
+ M app/src/main/java/com/alfian/kasir/DatabaseHelper.kt
+ M app/src/main/java/com/alfian/kasir/MainActivity.kt
+ M gradle.properties
+?? README.md
+?? app/src/main/java/com/alfian/kasir/BackupCrypto.kt
+?? app/src/main/java/com/alfian/kasir/KasirCalculations.kt
+?? app/src/main/java/com/alfian/kasir/PasswordHash.kt
+?? app/src/main/res/xml/data_extraction_rules.xml
+?? app/src/test/
+?? audit/
